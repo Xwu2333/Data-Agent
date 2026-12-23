@@ -698,8 +698,8 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         # Default: describe all task contexts under input_demo
         base = (
-            "/Users/zhe/Documents/work/20260400-data-agent/"
-            "public/input"
+            "/Users/daniel/Documents/projects/Data-Agent/"
+            "input"
         )
         for task in sorted(os.listdir(base)):
             task_base = os.path.join(base, task)

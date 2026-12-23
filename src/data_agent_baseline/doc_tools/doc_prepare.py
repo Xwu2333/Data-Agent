@@ -8,9 +8,9 @@
 与 ``tools_v2.doc_prepare`` / ``doc_tools_deprecated.doc_pipeline`` 接口兼容:
     - ``prepare_doc_tables_async(*, task_dir, log_dir, model_nothink, model_think, concurrency, relevant_stems)``
     - ``render_solver_hint(result)``
-故 ``zz_agent_v2`` 只需改一行 import 即可切换到本流程.
+故 ``data_agent`` 只需改一行 import 即可切换到本流程.
 
-设计原则 (与旧版一致):
+设计原则:
     - **永不阻塞主流程**: 任意步骤失败仅 warning, 返回 partial result.
     - **可缓存**: doc 内容 + 模型名 + pipeline 版本 联合哈希.
     - **对 solver 透明**: 走 ``context/db/`` 通道, scaffold 自动 pickup.
@@ -36,7 +36,7 @@ from doc_tools.fanout_struct import StructResult, set_models, structurize_doc
 # ---------------------------------------------------------------------------
 
 # pipeline 版本号, 并入 cache key: 引擎/prompt 改动后想强制失效旧缓存时 bump 它.
-# v2: planner 不再写 transform_py (只声明 target_format) + 新增 Phase 5.5 think 模型生成 transform
+# planner 不再写 transform_py (只声明 target_format) + 新增 Phase 5.5 think 模型生成 transform
 #     + planner 同义异形名称分列规则 + knowledge 不全须补列说明.
 PIPELINE_VERSION = "fanout_v2"
 

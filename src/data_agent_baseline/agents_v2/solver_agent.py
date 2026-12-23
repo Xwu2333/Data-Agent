@@ -21,7 +21,9 @@ from agents_v2 import hashline_patch  # noqa: F401
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
 from pydantic_ai import Tool
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ThinkingPart
 from pydantic_deep import create_deep_agent
 
 import tools_v2.describe_tool
@@ -45,7 +47,7 @@ _SYSTEM_INSTRUCTION_STATIC = """你是智能数据分析Agent,通过联合多种
 
 
 ## 任务执行与输出
-你的任务是编写python脚本,完成task.json中question字段描述的任务. 必须通过python脚本完成对csv,json,db等结构化文件的分析, 使用sql完成分析.
+你的任务是编写python脚本,完成task.json中question字段描述的任务. 必须通过python脚本完成对csv,json,db等结构化文件的分析, 分析过程必须使用sql.
 最终输出是结构化的table, 包含列名和若干行数据. 最终输出必须通过python脚本程式化实现,通过pandas保存为csv, 输出在`workdir`中, 文件名统一为 `prediction.csv`.
 任务解决方案已经建好`./workdir/solver.py`文件,并实现了数据源的读取,你只需补全数据分析逻辑.
 
@@ -133,6 +135,58 @@ edit_solver 需要输入行号和行hash进行定位和修改. 参数中 start_l
 """ + DUCKDB_DIALECT_NOTE
 
 
+def _is_thinking_only_response(msg: ModelMessage) -> bool:
+    """ModelResponse 只含思考(或空白正文), 没有正文也没有工具调用."""
+    if not isinstance(msg, ModelResponse) or not msg.parts:
+        return False
+    for part in msg.parts:
+        if isinstance(part, ThinkingPart):
+            continue
+        if isinstance(part, TextPart) and not part.content.strip():
+            continue
+        return False
+    return True
+
+
+def drop_thinking_only_responses(messages: list[ModelMessage]) -> list[ModelMessage]:
+    """history processor: 每次请求模型前, 删除"只有思考、没有正文、没有工具调用"的模型回复.
+
+    为什么这么做:
+    - 思考模型(如 qwen3.x)偶尔只吐一段思考(例如 "......")就结束, 既无正文也无工具调用.
+      pydantic-ai 会追加重试提示 "Please return text or call a tool." 并把完整历史重发.
+    - 重发时这条回复被映射为 assistant 消息: 思考按 auto 模式放进 ``reasoning_content`` 字段,
+      ``content=None`` 且无 ``tool_calls``。pydantic-ai 只在"连思考都没有"时才丢弃该消息,
+      这里有思考所以不会丢。阿里云 OpenAI 兼容接口要求 assistant 消息必须有 content,
+      直接返回 400 "The content field is a required field."。
+    - 该 400 会让整个 attempt 失败、solver.py 被重置从头再来(实测 task85 一批 10 次运行里
+      至少 6 个 attempt 因此作废), 且每次重试都会带着同一条坏消息, 重试本身必然再 400。
+
+    可能的后果:
+    - 实测被删回复的思考都是占位的 "......", 删掉不丢信息。判定只看有无正文/工具调用,
+      不看思考长短, 所以若模型某次写了一长段思考却没输出任何动作, 这段思考也会被删,
+      模型下一轮需要重新推一遍; 日志里的 thinking_len 可用来发现这种情况。
+    - 删除后历史里会出现两条相邻的 request(上一轮工具返回 + 重试提示), Chat Completions
+      接受 tool 消息后紧跟 user 消息, 目前不会报错; 换用要求严格 user/assistant 交替的
+      接口时需要再确认。
+    - 只删这一种异常消息, 正常回复里的思考照常回传, 因此对需要回传 reasoning_content
+      的模型(如 DeepSeek / Kimi 思考模式调用工具)不受影响。
+    - 若模型持续只输出思考, 删除后会反复触发重试, 最终由 pydantic-ai 的重试上限
+      (UnexpectedModelBehavior) 终止该 attempt, 而不是 400。
+    """
+    kept: list[ModelMessage] = []
+    for idx, msg in enumerate(messages):
+        if _is_thinking_only_response(msg):
+            thinking = "\n".join(p.content for p in msg.parts if isinstance(p, ThinkingPart))
+            logger.warning(
+                "[solver] 删除只有思考、无正文无工具调用的模型回复 (history index={}, model={}, "
+                "thinking_len={}): {!r}",
+                idx, msg.model_name, len(thinking), thinking[:300],
+            )
+            continue
+        kept.append(msg)
+    return kept
+
+
 def build_solver_agent(
     task_dir: Path,
     *,
@@ -176,6 +230,7 @@ def build_solver_agent(
             Tool(read_solver_fn, takes_ctx=False),
             Tool(edit_solver_fn, takes_ctx=False),
         ],
+        history_processors=[drop_thinking_only_responses],
         include_todo=False,          # Task planning with subtasks and dependencies
         include_subagents=subagent,  # Multi-agent swarm — delegate to subagents
         include_skills=False,        # Domain-specific skills from SKILL.md files

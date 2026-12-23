@@ -624,10 +624,10 @@ if __name__ == "__main__":
     import sys
 
     if len(sys.argv) < 2:
-        # 默认拿 task_396/superhero.md 跑一遍
+        # 默认拿 task_396/公募基金净值.md 跑一遍
         default = Path(
-            "/Users/zhe/Documents/work/20260400-data-agent/data/input/"
-            "task_396/context/doc/superhero.md"
+            "/Users/daniel/Documents/projects/Data-Agent/input/"
+            "task_396/context/doc/公募基金净值.md"
         )
         target = default
     else:

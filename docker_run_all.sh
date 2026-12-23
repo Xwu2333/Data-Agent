@@ -9,7 +9,7 @@ DEFAULT_IMAGE_TAG="final"
 
 IMAGE_TAG=${1:-${DEFAULT_IMAGE_TAG}}
 RUN_ID=${2:-$(date +%Y%m%d-%H%M%S)}
-BASE_DIR="/Users/zhe/Documents/work/20260400-data-agent/workdir/docker_runs/${RUN_ID}"
+BASE_DIR="/Users/daniel/Documents/projects/Data-Agent/workspace/docker_runs/${RUN_ID}"
 
 mkdir -p "${BASE_DIR}/output"
 mkdir -p "${BASE_DIR}/temp"
@@ -19,7 +19,7 @@ echo "镜像 tag:      team1547-arm64:${IMAGE_TAG}"
 echo "本次运行目录: ${BASE_DIR}"
 
 docker run --rm \
-    -v /Users/zhe/Documents/work/20260400-data-agent/phase2/input:/input:ro \
+    -v /Users/daniel/Documents/projects/Data-Agent/input:/input:ro \
     -v "${BASE_DIR}/output:/output:rw" \
     -v "${BASE_DIR}/temp:/tmp/temp:rw" \
     -v "${BASE_DIR}/logs:/logs:rw" \

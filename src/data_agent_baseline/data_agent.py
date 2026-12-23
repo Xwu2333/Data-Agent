@@ -1,7 +1,11 @@
 # ============================================================
 # solver SQL 引擎统一使用 DuckDB (与 explore_data 同引擎).
 # ============================================================
-
+#修改了视频投票的step1 prompt，增加了对于视频里没有直接答案但是可以通过拼装视频信息得到答案的case的判定。
+#修改了视频step3的最终投票规则，在step1判定为true的轮次里合并ADOPT和ADOPT_VERITY进行众数投票
+#增加了solver agent prompt视频说明部分中对于视频投票和其他数据源信息冲突的模糊case的判定
+#修改了增加的solver agent prompt视频说明部分中对于视频投票和其他数据源信息冲突的模糊case的判定
+#修改了solver agent prompt视频说明部分对于ADOPT_AND_VERIFY投票复核后的情况区分
 
 # 应用 hashline monkey patch
 from agents_v2 import hashline_patch  # noqa: F401
@@ -178,9 +182,14 @@ async def process_one_task(
     output_base_dir: Path,
     temp_dir: Path,
     logs_base_dir: Path,
+    run_index: int | None = None,
 ) -> dict | None:
     async with semaphore:
-        cur_task_id = task_id_p.name
+        # run_index: --repeat 的第几次。路径拼法不变(temp/output/logs 下各一个 task 目录),
+        # 多次运行只是目录名加后缀 task_85_1、task_85_2, 避免并发写到同一个目录。
+        # 输入仍从原始 task 目录读, input 下没有带后缀的副本。
+        real_task_id = task_id_p.name
+        cur_task_id = f"{real_task_id}_{run_index}" if run_index else real_task_id
         general_tools.set_log_task_id(cur_task_id)
         timer = TaskTimer(cur_task_id)
 
@@ -207,7 +216,7 @@ async def process_one_task(
             logger.error('ERROR: cannot create dirs for {}, skipping: {}', cur_task_id, e)
             return
 
-        task_raw_input_dir = input_base_dir / cur_task_id
+        task_raw_input_dir = input_base_dir / real_task_id
 
         # 将 task_raw_input_dir 中所有内容"复制"到 task_temp_dir.
         # copy_function 用 clone_or_copy: 本地 macOS(APFS) 走 clonefile 写时复制,
@@ -257,7 +266,7 @@ async def process_one_task(
             logger.exception('task {} video preprocess failed (skip): {}', cur_task_id, e)
 
         # ---- 视频结果判定 (video_result_agent) ----
-        # 在视频预处理后跑: 用 think 模型多轮投票判断"question 的最终答案是否已**直接显示**
+        # 在视频预处理后跑: 用 think 模型多轮投票判断 question 的最终答案是否已**直接显示**
         # 在视频面板里(可跨帧按排名/行号对齐拼装), 以及是否建议直接采纳。本步**只产出建议**,
         # 注入到 solver 的 prompt 里(见下方 video_result_hint), 最终是否采纳、怎么用,
         # 完全由 solver agent 自己决定。任何失败都不阻塞主流程(hint 留空)。
@@ -440,9 +449,51 @@ async def process_one_task(
                     video_result.claimed_values or video_result.normalized_values,
                     ensure_ascii=False,
                 )
-                act = ("该 agent 建议**直接采纳视频里的答案**(无需回表重算)。"
-                       if dec == "ADOPT" else
-                       "该 agent 建议**采纳视频里的答案, 但用结构化 SQL 低成本复核一致后再输出**。")
+                # ---- act: 按投票决策 + 置信度给 solver 不同强度的采纳建议 ----
+                # (1) ADOPT 按置信度分两档 (0.8 为界, 严格大于才算高置信; 由提示词自然语言区分):
+                #   为什么: 多轮投票全员一致判 ADOPT 时置信度通常 >0.9, 此时视频读数基本可靠,
+                #     solver 反复"复核"反而容易因库里没有同名表/数值有出入而把视频当"演示数据"推翻
+                #     (实测 task_85 多个 run 就是这样交了库里最大的工商银行); 置信度偏低时
+                #     (<=0.8, 常见于平票/个别轮判 RECOMPUTE) 才值得让它先对照关键帧自己确认一次。
+                #   可能后果: 高置信档会降低 solver 的自查动力, 若 video agent 高置信地读错
+                #     (如作用域选错、诱饵未排净), solver 更可能照抄; 阈值 0.8 是经验值, 刚好等于 0.8 归低置信档。
+                # (2) ADOPT_AND_VERIFY 带"冲突取舍"说明, 按 question 里视频扮演的角色分四类 (取值/规则/定位/背景):
+                #   为什么: 对 input 里 99 道题干提到视频的题逐条读过, "SQL 复核 vs 视频答案"冲突时该信谁
+                #     取决于视频在这道题里是"答案本身""计算参数""定位对象"还是"背景"。
+                #     原先第 3 条(间接指代)把"值就在视频里"(如 in this briefing 的记录)和"视频只定位对象"
+                #     (如视频导出的目标可转债、视频里排名前5的转让记录)混在一起, 原先第 4 条(没提视频)
+                #     与原先第 3 条里"数值以库为准"的部分又是同一处理, 所以重新按"谁决定答案"分类。
+                #   可能后果: solver 若误判题型会按错误分支取舍; 本段只是建议, 不强制;
+                #     分类是人工读题归纳的, 题干措辞特殊的题可能落在两类边界上。
+                # 置信度分档**不在代码里判断**, 而是把规则用自然语言写进提示词, 由 solver 看上面的
+                # "置信度 X" 自行对号入座 (代码只区分 ADOPT / ADOPT_AND_VERIFY)。
+                # 可能后果: 档位完全靠 solver 理解, 个别 run 可能忽略或误读阈值, 行为不如代码分支稳定。
+                if dec == "ADOPT":
+                    act = ("该 agent 建议**采纳视频里的答案**。请先看上面的置信度: \n"
+                           "**置信度大于 0.8 时, 优先考虑直接采纳候选答案**(无需回表重算); \n"
+                           "**置信度不高于 0.8 时, 请先对照下面的关键帧自行核对视频画面**, 若你核对视频帧后认同该判断, 可直接把上面的候选答案写进 prediction.csv; \n"
+                           "若你发现该判断与画面/口径不符(如作用域选错、诱饵未排净、单位不一致、答案不完整), **以你自己的分析为准, 忽略本建议并照常用 solver.py 计算**。\n")
+                else:
+                    act = ("该 agent 建议**采纳视频里的答案, 但用结构化 SQL 低成本复核一致后再输出**。\n"
+                           "- **若 SQL 复核结果与候选答案冲突, 先判断 question 要的值从哪里来 (视频在这道题里扮演什么角色), 再对号入座**: \n"
+                           "  1. **取值型 —— 题目要的值就是视频里展示/配置出来的内容** "
+                           "(如\"根据视频中展示的…记录/榜单/看板/档案\"\"视频里那个…配置页设成了什么\"\"briefing 里的…记录\"\"视频所示的…最新一期数值\"): "
+                           "视频读出的值就是答案来源。库里没有同名表、数值略有出入、或全表排序结果不同, "
+                           "**都不能作为否定视频的理由** (视频展示的是特定批次/特定页的记录)。"
+                           "视频里的字段名与库里字段名可能不同名, 下结论前先拿视频里的数值去库里反查它落在哪一列/哪几条记录上; "
+                           "反查不到也**以视频读出的候选答案为准**, SQL 只用于确认列名/格式。\n"
+                           "  2. **规则型 —— 视频给出准入线/阈值/口径/批次/周期/范围, 答案要在库里计算** "
+                           "(如\"根据视频中定义/配置的…准入线\"\"…批次\"\"…统计周期\"\"…筛选规则\"): "
+                           "视频给的是**参数**, 结果以 SQL 为准。冲突时先逐项核对 SQL 用的参数是否与视频完全一致: "
+                           "比较符 (严格大于/大于等于)、阈值与单位 (万元/亿元/百分比)、年份/批次/周期、分组层级、去重口径、排序与并列规则。"
+                           "对齐后仍冲突, **以 SQL 计算结果为准**; 只有库里无法按视频口径复现 (缺字段/缺表) 时才退回候选答案。\n"
+                           "  3. **定位型 —— 视频只确定\"是哪些对象/什么顺序/哪个范围\", 这些对象的属性值要回库里取** "
+                           "(如\"视频里最终查询并导出的目标…\"\"视频展示的排名前 N 条…再对应到…档案\"\"按视频里标签页的顺序\"): "
+                           "对象、顺序、范围以视频为准, 对象的字段值以库为准; 冲突时只改字段值, **不要换对象**。\n"
+                           "  4. **背景型 —— 题目没有把视频当作取值/规则/对象的来源** "
+                           "(题干不提视频, 或只是泛泛提到): 视频仅作背景, **以你对结构化数据的分析为准**。\n"
+                           "  5. **你核对画面后发现候选答案本身不对** (作用域选错、诱饵未排净、单位不一致、答案不完整): "
+                           "不论属于哪一类, 以你自己核对画面后的分析为准, 忽略本建议, 照常用 solver.py 计算。")
                 video_result_hint = (
                     "\n\n**视频答案预判 (来自独立的 video_result 前置 agent, 多轮投票; 仅供参考, 你拥有最终决定权)**:\n"
                     f"- 推理路径: 该 agent 通览视频帧+版面+旁白, 解析 question 目标形态 → 定位被锁定/选中的作用域 "
@@ -452,9 +503,6 @@ async def process_one_task(
                     f"- 目标输出列建议: {video_result.target_columns}\n"
                     f"- 关键帧: {video_result.source_frames}\n"
                     f"- 已排除的诱饵: {video_result.distractor_notes or '(无)'}\n"
-                    "- **如何使用**: 若你核对视频帧后认同该判断, 可直接把上面的候选答案写进 prediction.csv "
-                    "(ADOPT_AND_VERIFY 时再用结构化数据复核一次); 若你发现该判断与画面/口径不符(如作用域选错、"
-                    "诱饵未排净、单位不一致、答案不完整), **以你自己的分析为准, 忽略本建议并照常用 solver.py 计算**。\n"
                 )
             else:
                 # 判 RECOMPUTE / 未显示答案: 明确告诉 solver 不要指望视频直接给答案
@@ -643,7 +691,8 @@ async def process_one_task(
 
 
 async def main(only_tasks: list[str] | None = None,
-               run_group: str = '', max_parallel: int = MAX_PARALLEL_TASKS):
+               run_group: str = '', max_parallel: int = MAX_PARALLEL_TASKS,
+               repeat: int = 1):
 
 
     from datetime import datetime
@@ -654,8 +703,8 @@ async def main(only_tasks: list[str] | None = None,
         output_base_dir = Path('/output')
         temp_dir = Path('/tmp/temp')
     else:
-        base_dir = Path('/home/daniel/projects/Data-Agent/workspace')
-        input_base_dir = base_dir / 'input'
+        base_dir = Path('/Users/daniel/Documents/projects/Data-Agent/workspace')
+        input_base_dir = Path('/Users/daniel/Documents/projects/Data-Agent/input')
         # run_group: 批量跑 N 次时, run_agent_n_times.sh 传同一个 group 名,
         # 把本批所有 temp_{ts} 收拢到 phase2/<group>/ 下, 与零散单跑的 run 区分开,
         # 也便于和 run_logs/<同名时间戳>/ 互相对照. 默认空 => 仍直接落在 phase2/ 下.
@@ -716,6 +765,17 @@ async def main(only_tasks: list[str] | None = None,
     semaphore = asyncio.Semaphore(max_parallel)
     logger.info('max parallel tasks: {}', max_parallel)
 
+    # --repeat: 每个 task 并发跑多次。repeat=1 时目录名与原来完全一致;
+    # >1 时各次建成 <task_id>_1 .. <task_id>_N, 路径拼法不变, 只是目录名带后缀。
+    # docker 提交端跑全集且输出路径固定, 忽略该开关。
+    if repeat > 1 and general_tools.is_docker():
+        logger.warning('--repeat={} 在 docker 内忽略, 每个 task 只跑 1 次', repeat)
+        repeat = 1
+    runs = list(range(1, repeat + 1)) if repeat > 1 else [None]
+    if repeat > 1:
+        logger.info('repeat: 每个 task 跑 {} 次 (共 {} 个运行), 目录名为 <task_id>_1 .. <task_id>_{}',
+                    repeat, len(all_task_ids) * repeat, repeat)
+
     # 记录批量执行总墙钟
     import time as _time
     _main_t0 = _time.perf_counter()
@@ -730,8 +790,10 @@ async def main(only_tasks: list[str] | None = None,
             output_base_dir=output_base_dir,
             temp_dir=temp_dir,
             logs_base_dir=logs_base_dir,
+            run_index=run_index,
         )
         for p in all_task_ids
+        for run_index in runs
     ]
     pbar = tqdm(total=len(coros), desc='tasks')
 
@@ -835,7 +897,15 @@ if __name__ == "__main__":
         help=f'并行执行 task 的最大并发数 (默认取环境变量 MAX_PARALLEL, 否则 {MAX_PARALLEL_TASKS}). '
              f'命令行 --max-parallel 优先级最高.',
     )
+    parser.add_argument(
+        '--repeat', type=int, default=1,
+        help='每个 task 同时跑几次 (默认 1, 与原来行为一致). '
+             '>1 时各次分别存到 <task_id>_1 .. <task_id>_N 目录, 由 --max-parallel 限制总并发. '
+             '仅本地生效, docker 内忽略.',
+    )
     args, _ = parser.parse_known_args()
     only_tasks = [t.strip() for t in args.only_tasks.split(',') if t.strip()] or None
+    repeat = args.repeat if args.repeat and args.repeat > 0 else 1
     asyncio.run(main(only_tasks=only_tasks,
-                     run_group=args.run_group, max_parallel=args.max_parallel))
+                     run_group=args.run_group, max_parallel=args.max_parallel,
+                     repeat=repeat))

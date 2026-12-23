@@ -1,10 +1,4 @@
-# KDD Cup 2026 DataAgents - Top1 🏆方案
-
-比赛官网:
-- https://dataagent.top/
-- https://kdd2026.kdd.org/
-
-相关技术分享: [小红书笔记合集](https://www.xiaohongshu.com/collection/item/6a5e1c8411f5000000000001?xhsshare=&appuid=60c4e14d000000000100a62f&apptime=1785636865&share_id=fb787ed3d8c7471fbff4b92a1e86d67e&share_channel=copy_link)
+# Data Agents
 
 ![final_leaderboard.png](final_leaderboard.png)
 
@@ -45,19 +39,19 @@ export OUTPUT_DIR="/path/to/output"
 export TEMP_DIR="/path/to/temp"   # 临时/日志目录（可选，为空则用 /tmp/temp_<时间戳>）
 
 # 启动 agent
-uv run python src/data_agent_baseline/zz_agent_v2.py
+uv run python src/data_agent_baseline/data_agent.py
 ```
 
 #### 2.3 可运行示例脚本
 ```bash
-export DEFAULT_MODEL_API_URL="http://10.166.17.60:8417/v1"
-export DEFAULT_MODEL_API_KEY="empty"
-export DEFAULT_MODEL_NAME="qwen3.5-35b-a3b"
+export DEFAULT_MODEL_API_URL="https://llm-jdwvvv8xug40qmez.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+export DEFAULT_MODEL_API_KEY="..."
+export DEFAULT_MODEL_NAME="qwen3.7-flash"
 
-export INPUT_DIR="~/Documents/work/20260400-data-agent/phase2/input"
-export OUTPUT_DIR="~/Documents/work/20260400-data-agent/phase2/output_$(date +%Y%m%d_%H%M%S)"
+export INPUT_DIR="/Users/daniel/Documents/projects/Data-Agent/input"
+export OUTPUT_DIR="/Users/daniel/Documents/projects/Data-Agent/output_$(date +%Y%m%d_%H%M%S)"
 
-uv run python src/data_agent_baseline/zz_agent_v2.py --max-parallel=4
+uv run python src/data_agent_baseline/data_agent.py --max-parallel=4
 ```
 
 ### 3. Docker 运行

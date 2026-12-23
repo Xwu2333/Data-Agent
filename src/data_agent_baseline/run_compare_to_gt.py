@@ -210,7 +210,7 @@ def compare_csv(
 def _count_solver_turns(task_log_dir: Path) -> Optional[int]:
     """统计该 task 的 solver react 轮数.
 
-    口径与 zz_agent_v2.aggregate_run_stats 一致: 一个 ModelResponse 视为一轮.
+    口径与 data_agent.aggregate_run_stats 一致: 一个 ModelResponse 视为一轮.
     solver_allmsg 落盘后, response 类型消息数 == 轮数. 多 attempt 时取各
     attempt 文件中的最大值 (captured_msgs 在 attempt 间会重置, 累计历史在最后
     一次 attempt 文件里最全; 取 max 避免把重试轮数叠加成虚高).
@@ -300,7 +300,7 @@ def task_has_video(pred_path: Path, task_id: str) -> bool:
     """
     candidates = [
         pred_path / task_id / "context" / "video",
-        Path("/Users/zhe/Documents/work/20260400-data-agent/phase2/input") / task_id / "context" / "video",
+        Path("/Users/daniel/Documents/projects/Data-Agent/input") / task_id / "context" / "video",
     ]
     for d in candidates:
         if d.exists() and d.is_dir():
@@ -388,11 +388,13 @@ def score_all(
     lambda_extra: float = LAMBDA_EXTRA,
     write_per_task: bool = True,
     write_summary: bool = True,
+    only_tasks: Optional[List[str]] = None,
 ) -> pd.DataFrame:
     """Score every task whose gold.csv exists under gold_path.
 
     Tasks missing from pred_path (or missing prediction.csv) are still counted
-    with score=0 so the average reflects coverage.
+    with score=0 so the average reflects coverage. When only_tasks is set, only
+    those task ids are scored.
     """
     rows = []
     if not gold_path.exists():
@@ -403,6 +405,15 @@ def score_all(
          and (p / "gold.csv").exists()],
         key=lambda p: int(p.name.split("_")[1]) if p.name.split("_")[1].isdigit() else 0,
     )
+    if only_tasks:
+        wanted = set(only_tasks)
+        present = {p.name for p in gold_task_dirs}
+        missing = sorted(wanted - present)
+        if missing:
+            print(f"[警告] only-tasks: 这些 task 没有 gold.csv, 忽略: {missing}")
+        gold_task_dirs = [p for p in gold_task_dirs if p.name in wanted]
+        if not gold_task_dirs:
+            raise SystemExit(f"only-tasks: 没有任何 task 命中 {sorted(wanted)}")
     for td in gold_task_dirs:
         rows.append(score_task(
             td.name, gold_path, pred_path,
@@ -542,11 +553,11 @@ def recompute_with_lambda(pred_path: Path, lambda_extra: float) -> dict:
     return out
 
 
-DEFAULT_PRED_PATH = "/Users/zhe/Documents/work/20260400-data-agent/workdir/temp_20260509_172524"
+DEFAULT_PRED_PATH = "/Users/daniel/Documents/projects/Data-Agent/output"
 DEFAULT_PRED_PATH = Path(DEFAULT_PRED_PATH)
 
 # 当只传入 run 名字 (如 temp_20260627_172740) 时, 在此目录下递归搜索定位 run 目录.
-RUN_SEARCH_ROOT = Path("/Users/zhe/Documents/work/20260400-data-agent/phase2/")
+RUN_SEARCH_ROOT = Path("/Users/daniel/Documents/projects/Data-Agent")
 
 
 def resolve_pred_path(raw: Path) -> Path:
@@ -593,17 +604,26 @@ if __name__ == '__main__':
     parser.add_argument(
         "--gold-path",
         type=Path,
-        default=Path('/Users/zhe/Documents/work/20260400-data-agent/phase2/gold/'),
+        default=Path('/Users/daniel/Documents/projects/Data-Agent/gold/'),
         help="Path to the gold directory (containing <task_id>/gold.csv).",
+    )
+    parser.add_argument(
+        "--only-tasks",
+        type=str,
+        default="",
+        help='仅评分指定 task (逗号分隔, 如 "task_58,task_85"). 默认评全部 gold.',
     )
     args = parser.parse_args()
 
     gold_path = args.gold_path
     pred_path = resolve_pred_path(args.pred_path)
+    only_tasks = [t.strip() for t in args.only_tasks.split(",") if t.strip()] or None
     print(f"[run目录] {pred_path}")
+    if only_tasks:
+        print(f"[only-tasks] {only_tasks}")
 
 
-    df = score_all(gold_path, pred_path)
+    df = score_all(gold_path, pred_path, only_tasks=only_tasks)
     pd.set_option("display.max_rows", None)
     pd.set_option("display.width", 200)
     print(df.to_string(index=False))

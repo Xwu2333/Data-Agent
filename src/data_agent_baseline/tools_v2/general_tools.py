@@ -16,9 +16,9 @@ from loguru import logger
 # 挂到 ``loguru.logger`` 这个真正的单例对象上: 不论本模块被导入几次, ``logger``
 # 始终是同一个实例, 各副本共享同一个 ContextVar.
 # ContextVar 本身在每个 asyncio task 中天然隔离, 互不串扰.
-if not hasattr(logger, "_zz_task_id_ctx"):
-    logger._zz_task_id_ctx = contextvars.ContextVar("zz_log_task_id", default="-")
-_current_task_id: contextvars.ContextVar[str] = logger._zz_task_id_ctx
+if not hasattr(logger, "_log_task_id_ctx"):
+    logger._log_task_id_ctx = contextvars.ContextVar("log_task_id", default="-")
+_current_task_id: contextvars.ContextVar[str] = logger._log_task_id_ctx
 
 
 def set_log_task_id(task_id: str) -> None:
@@ -40,7 +40,7 @@ DEFAULT_MODEL_NAME = os.getenv("DEFAULT_MODEL_NAME") or "qwen3.5-35b-a3b"
 # pydantic-ai 默认 read timeout 是 600s 且无应用层重试: 一旦连接被静默掐断
 # (如 Mac 睡眠/锁屏导致 docker VM 掉网), httpx 要等满 600s 才抛异常, 表现为
 # "请求僵死很久". 这里把 read timeout 收紧到 120s, 断连后能更快落到
-# zz_agent_v2 的 attempt 重试. 可用环境变量 MODEL_HTTP_TIMEOUT 覆盖.
+# data_agent 的 attempt 重试. 可用环境变量 MODEL_HTTP_TIMEOUT 覆盖.
 MODEL_HTTP_TIMEOUT = int(os.environ.get("MODEL_HTTP_TIMEOUT", "300"))
 MODEL_HTTP_CONNECT_TIMEOUT = int(os.environ.get("MODEL_HTTP_CONNECT_TIMEOUT", "5"))
 
@@ -103,7 +103,7 @@ def clone_or_copy(src, dst):
 
 def _setup_logger():
     """根据运行环境配置 loguru：本地输出 DEBUG+，docker 静默。"""
-    if getattr(logger, "_zz_loguru_configured", False):
+    if getattr(logger, "_log_loguru_configured", False):
         return
 
     logger.remove()
@@ -123,7 +123,7 @@ def _setup_logger():
             colorize=True,
         )
     # docker 环境不添加任何 sink → 所有日志静默
-    logger._zz_loguru_configured = True
+    logger._log_loguru_configured = True
 
 
 _setup_logger()
@@ -134,8 +134,8 @@ def add_loguru_file_sink(log_path: os.PathLike | str) -> None:
     path = Path(log_path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    old_sink_id = getattr(logger, "_zz_loguru_file_sink_id", None)
-    old_sink_path = getattr(logger, "_zz_loguru_file_sink_path", None)
+    old_sink_id = getattr(logger, "_log_loguru_file_sink_id", None)
+    old_sink_path = getattr(logger, "_log_loguru_file_sink_path", None)
     if old_sink_id is not None:
         if old_sink_path == str(path):
             return
@@ -152,8 +152,8 @@ def add_loguru_file_sink(log_path: os.PathLike | str) -> None:
         backtrace=True,
         diagnose=False,
     )
-    logger._zz_loguru_file_sink_id = sink_id
-    logger._zz_loguru_file_sink_path = str(path)
+    logger._log_loguru_file_sink_id = sink_id
+    logger._log_loguru_file_sink_path = str(path)
 
 
 def enable_faulthandler(log_path: os.PathLike | str | None = None):
@@ -179,7 +179,7 @@ def enable_faulthandler(log_path: os.PathLike | str | None = None):
         path.parent.mkdir(parents=True, exist_ok=True)
         # 以行缓冲打开并常驻持有, 避免被 GC 关闭导致信号处理时写入失效.
         fh = open(path, "a", buffering=1)
-        logger._zz_faulthandler_file = fh  # 防 GC
+        logger._log_faulthandler_file = fh  # 防 GC
         faulthandler.enable(file=fh, all_threads=True)
         logger.info("faulthandler enabled, crash traceback -> stderr + {}", path)
     else:

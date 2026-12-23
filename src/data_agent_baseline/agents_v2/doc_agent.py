@@ -984,7 +984,7 @@ if __name__ == "__main__":
 
     if len(sys.argv) < 2:
         default_task = Path(
-            "/Users/zhe/Documents/work/20260400-data-agent/data/input/task_396"  # 396 344
+            "/Users/daniel/Documents/projects/Data-Agent/input/task_396"  # 396 344
         )
     else:
         default_task = Path(sys.argv[1])

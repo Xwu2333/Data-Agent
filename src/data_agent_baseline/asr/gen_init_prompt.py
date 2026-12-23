@@ -320,7 +320,7 @@ def gen_prompts(
 def main():
     ap = argparse.ArgumentParser(description="批量为 input 目录下所有 task 生成 ASR init prompt")
     ap.add_argument("--input", type=Path,
-                    default=Path("/Users/zhe/Documents/work/20260400-data-agent/demo_samples_phase2/input"),
+                    default=Path("/Users/daniel/Documents/projects/Data-Agent/input"),
                     help="input 目录（每个 task 一个子文件夹，含 context/video/briefing.mp4）")
     ap.add_argument("--out-dir", type=Path, default=None,
                     help="产物输出目录（默认 <input>/../workdir）")

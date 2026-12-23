@@ -1,4 +1,7 @@
 """video_result_agent.py — 判断"视频题的最终答案是否已直接显示在视频里, 是否该直接采纳".
+(修改了step1的prompt里面视频区分边界，
+增加了对于视频里没有直接答案但是可以通过拼装视频信息得到答案的case的判定,
+修改了step3的众数投票规则)
 
 线上无 gold, agent 必须**独立**完成两件事:
   (1) 识别: 视频面板里"看起来像答案"的值/列表, 究竟是不是 question 要的最终答案
@@ -51,7 +54,7 @@ class VideoClaim(BaseModel):
 
     has_displayed_answer: bool = Field(
         description=(
-            "视频面板是否针对 question **直接显示**了最终答案值/名单(而非只给筛选规则/阈值)。"
+            "视频面板是否针对 question **直接显示**了或者可以**直接推理出**最终答案值/名单(而非只给筛选规则/阈值)。"
             "若视频只给'准入线/口径/批次配置', 答案行集仍需回表筛, 则为 false。"
         ),
     )
@@ -155,7 +158,7 @@ class VideoResultResult:
 
 STEP1_INSTRUCTION = """你是视频题的**答案抽取 agent**。你会看到一段任务讲解视频的内容(幻灯片帧图 + 版面文字 hiccup + 旁白)。
 
-你的**唯一任务**: 判断视频面板是否针对 question **直接显示**了最终答案, 若有则原样读出。
+你的**唯一任务**: 判断视频面板是否针对 question **直接显示**了或者可以**直接推理出**最终答案, 若有则原样读出。
 
 ## 推荐分析流程(7 步, 通用方法, 勿跳步)
 这类讲解视频是"操作仪表盘"的录屏: 通常包含 配置/筛选面板、结果/汇总卡、排名/明细列表、
@@ -179,11 +182,13 @@ STEP1_INSTRUCTION = """你是视频题的**答案抽取 agent**。你会看到�
    (交给后续重算, 不要硬凑)。
 
 判定要点:
-- 只回答"视频里能不能直接看到答案", 不要去想怎么用 SQL 算。
-- 区分两类视频:
+- 只回答"视频里能不能直接看到答案或者直接推理出答案", 不要去想怎么用 SQL 算。
+- 区分三类视频:
   (A) 视频直接把最终结果摆在面板上(汇总卡数值、排行榜逐行、导出清单 R01..、字段卡的具体取值)
       -> has_displayed_answer=true, 把答案逐行填进 claimed_values。
-  (B) 视频只给筛选规则/准入线/口径/批次配置, 没有摆出最终结果行集
+  (B) 视频不能一眼看出答案, 但是可以通过单页或者多页拼装的信息进行简单推理得出答案（不需要写SQL或者任何复杂代码）
+      -> has_displayed_answer=true, 把推理出的答案逐行填进 claimed_values。
+  (C) 视频只给筛选规则/准入线/口径/批次配置, 没有摆出最终结果行集
       -> has_displayed_answer=false, claimed_values 留空。
 - **严防诱饵**(视频故意放干扰): 旧批次、邻表/相邻指标、单一产品的高亮(不代表分组结果)、
   明确标注"单位是产品数量不是家数/不是管理人数"、"仅作类别说明"、"未选中字段"等。把这些写进 distractor_notes,
@@ -511,6 +516,49 @@ def _save_logs(log_path: Optional[Path], logs: dict) -> None:
         logger.debug("[video_result] save logs failed: {}", e)
 
 
+# 改动: ADOPT 与 ADOPT_AND_VERIFY 合并成一个"采纳组"再做众数。
+# 为什么: 两者都表示"视频里的答案可用", 只是 solver 是否再用 SQL 复核的强度不同;
+#       原先把它们当作三个互斥票, 导致 ADOPT 2 / AAV 2 / RECOMPUTE 1 时,
+#       "采纳"这一整体共 4 票却因票数分散被 RECOMPUTE 或先出现者反超。
+# 可能后果: 合并后更容易走"采纳"方向 (只要采纳组 > RECOMPUTE 组), 若视频是诱饵,
+#       solver 会更常拿到 ADOPT 类 hint; 但 hint 只是建议, solver 仍可自行重算。
+_ADOPT_GROUP = ("ADOPT", "ADOPT_AND_VERIFY")
+
+
+def _pick_final_decision(true_rounds: List[VideoResultResult]) -> str:
+    """在 has_displayed_answer=true 的轮里决定最终 decision.
+
+    1) 先按组计票: 采纳组(ADOPT + ADOPT_AND_VERIFY) vs RECOMPUTE。
+       组间平票时取先出现的一组 (Counter.most_common 的访问顺序)。
+    2) 采纳组胜出 -> 在组内按 ADOPT / ADOPT_AND_VERIFY 取众数。
+    3) 组内平票 -> 各自取 confidence 均值 (用 confidence 作权重做平均), 取均值大者;
+       均值也相同则取先出现者, 保证结果确定。
+    """
+    from collections import Counter
+
+    group_of = lambda d: "ADOPT_GROUP" if d in _ADOPT_GROUP else d  # noqa: E731
+    group_vote = Counter(group_of(r.decision) for r in true_rounds).most_common(1)[0][0]
+    if group_vote != "ADOPT_GROUP":
+        return group_vote
+
+    inner = [r for r in true_rounds if r.decision in _ADOPT_GROUP]
+    counts = Counter(r.decision for r in inner)
+    top = max(counts.values())
+    tied = [d for d in counts if counts[d] == top]  # Counter 保持首次出现顺序
+    if len(tied) == 1:
+        return tied[0]
+
+    def _mean_conf(d: str) -> float:
+        cs = [r.confidence for r in inner if r.decision == d]
+        return sum(cs) / len(cs)
+
+    best = tied[0]
+    for d in tied[1:]:
+        if _mean_conf(d) > _mean_conf(best):  # 严格大于: 均值相同保留先出现者
+            best = d
+    return best
+
+
 async def run_video_result_voted(
     *,
     task_dir: Path,
@@ -524,7 +572,8 @@ async def run_video_result_voted(
     实测 (think 模型, 30 视频题): 单跑波动主要在边界题, 5 轮投票把 recall 稳到 ~0.8、
     且负类零误采纳。聚合规则:
       - has_displayed_answer: 多数为 true 才算 true (平票偏保守 false);
-      - decision: 在 has_displayed_answer=true 的轮里取众数 (ADOPT/ADOPT_AND_VERIFY/RECOMPUTE);
+      - decision: 在 has_displayed_answer=true 的轮里, ADOPT 与 ADOPT_AND_VERIFY 合并成
+        "采纳组"与 RECOMPUTE 比票; 采纳组胜出时组内取众数, 组内平票按 confidence 均值取大者;
         若多数轮判 false → 直接 RECOMPUTE;
       - claimed/normalized/target/source/distractor: 取"首个判 true 且 decision 与众数一致"的轮;
       - confidence: 取参与众数那批轮的均值。
@@ -594,9 +643,9 @@ async def run_video_result_voted(
         agg.reason = f"{n_hda}/{len(oks)} 轮认为视频直接显示了答案 (未过半), 判重算。"
         return _write_result(agg, tally)
 
-    # 在判 true 的轮里取 decision 众数, 若出现平票则按访问顺序取第一个，此处可以加额外的平票处理逻辑
+    # 采纳组合并投票 + 组内众数 + 组内平票按 confidence 均值, 见 _pick_final_decision
     true_rounds = [r for r in oks if r.has_displayed_answer]
-    dec_vote = Counter(r.decision for r in true_rounds).most_common(1)[0][0]
+    dec_vote = _pick_final_decision(true_rounds)
     picked = [r for r in true_rounds if r.decision == dec_vote]
     rep = picked[0]
     agg.decision = dec_vote

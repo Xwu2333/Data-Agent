@@ -185,7 +185,7 @@ def _run_solver(
     # solver.py 会 import pandas/duckdb/tools_v2 等: 必须用当前解释器 sys.executable
     # (主进程跑在项目 venv 里, 依赖都装在这个 venv; 写死 'python3' 会落到系统 python
     # 导致 ModuleNotFoundError), 并把项目源码目录加到 PYTHONPATH 让子进程能 import
-    # tools_v2.datasource_runtime. 与 zz_agent_v2.py 的兜底路径保持一致.
+    # tools_v2.datasource_runtime. 与 data_agent.py 的兜底路径保持一致.
     src_root = str(Path(__file__).resolve().parents[1])  # .../src/data_agent_baseline
     env = dict(os.environ)
     env["PYTHONPATH"] = src_root + os.pathsep + env.get("PYTHONPATH", "")

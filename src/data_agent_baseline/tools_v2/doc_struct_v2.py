@@ -506,7 +506,7 @@ def _main_cli() -> None:
     import argparse
     from configs import pydantic_predefined_model
 
-    parser = argparse.ArgumentParser(description="block-aware doc 结构化 (v2).")
+    parser = argparse.ArgumentParser(description="block-aware doc 结构化.")
     parser.add_argument("doc_path", help="目标 .md/.txt 文件")
     parser.add_argument("--knowledge", default=None, help="同 task 的 knowledge.md")
     parser.add_argument("--out", default=None, help="结果 JSON 落盘路径")

@@ -24,7 +24,7 @@ from faster_whisper.audio import decode_audio
 
 from asr import RemoteWhisperModel
 
-BASE = Path("/Users/zhe/Documents/work/20260400-data-agent/demo_samples_phase2")
+BASE = Path("/Users/daniel/Documents/projects/Data-Agent")
 task = sys.argv[1] if len(sys.argv) > 1 else "task_12"
 endpoint = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:8900"
 video = BASE / f"input/{task}/context/video/briefing.mp4"
